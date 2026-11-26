@@ -177,9 +177,9 @@
 </head>
 <body>
 <header>
-  <h1>六级判分台</h1><span class="ver">11-21 10:33</span>
+  <h1>六级判分台</h1><span class="ver">11-26 16:45</span>
   <select id="paper"></select>
-  <span class="stat">已答 <b id="done">0</b>/20</span>
+  <span class="stat" id="statbox">已答 <b>0</b>/20</span>
   <span class="spacer"></span>
   <button class="tab on" data-tab="do">阅读</button>
   <button class="tab" data-tab="listen">听力</button>
@@ -491,10 +491,11 @@ function renderWrong(){
   const rdDone = allWrong(true).filter(x => x.m);
   const lsTodo = allLisWrong(false);
   const lsDone = allLisWrong(true).filter(x => x.m);
+  const lRecd = LIS_ORDER.filter(k => lrSum(k).filled > 0);
 
   let html = '<div class="card"><h3>错题总览</h3><div class="flex">' +
     '<div><div class="big">' + rdTodo.length + '</div><div class="muted">阅读待消化</div></div>' +
-    '<div><div class="big">' + lsTodo.length + '</div><div class="muted">听力待消化</div></div>' +
+    '<div><div class="big">' + lRecd.length + '</div><div class="muted">听力已记录套数</div></div>' +
     '<div><div class="big" style="color:#1d7a45">' + (rdDone.length + lsDone.length) + '</div><div class="muted">已掌握</div></div>' +
     '</div>' +
     '<div class="muted" style="margin-top:10px">点「已掌握」把题归档；错题不会被删除，统计仍按实际算。</div></div>';
@@ -521,25 +522,19 @@ function renderWrong(){
     });
   }
 
-  // ===== 听力 =====
-  html += '<div class="wsec">听力错题<span>' + lsTodo.length + ' 题待消化</span></div>';
-  if (!lsTodo.length) {
-    html += '<div class="empty" style="padding:24px">没有待消化的听力错题。</div>';
+  // ===== 听力（已改为分段统计，不逐题记） =====
+  html += '<div class="wsec">听力记录<span>' + lRecd.length + ' / ' + LIS_ORDER.length + ' 套已记录</span></div>';
+  if (!lRecd.length) {
+    html += '<div class="empty" style="padding:24px">还没有听力记录。到「听力」页按 A / B / C 填上每段答对几题即可。</div>';
   } else {
-    const byPaper2 = {};
-    lsTodo.forEach(w => { (byPaper2[w.pid] = byPaper2[w.pid] || []).push(w); });
-    Object.keys(byPaper2).sort().forEach(pid => {
-      const ws = byPaper2[pid];
-      html += '<div class="wronggroup"><h3><span style="color:#2e5c9a;font-weight:600">' + pid + '</span><span>' + ws.length + ' 题</span></h3>';
-      ws.forEach(w => {
-        const sec = w.no <= 8 ? "长对话" : (w.no <= 15 ? "篇章" : "讲座");
-        html += '<div class="q miss" data-kind="ls" data-pid="' + pid + '" data-no="' + w.no + '">' +
-          '<div class="qhead"><div class="no">' + w.no + '</div><div class="stem">（' + sec + '　第 ' + w.no + ' 题）</div></div>' +
-          '<div class="mark" style="display:block"><span class="lab">我的 ' + w.mine + ' → 正确 ' + w.ans + '　错因：</span><span class="tagslot"></span></div>' +
-          '<div class="wrow"><button class="btn btn-ghost wmaster" data-act="done">✓ 已掌握</button></div></div>';
-      });
-      html += '</div>';
+    html += '<div class="wgrid">';
+    lRecd.forEach(k => {
+      const x = lrSum(k);
+      html += '<div class="wcard"><div class="w">' + k + '</div>' +
+        '<div class="d">正确率 ' + pct1(x.right, x.num) + '　' + x.pt.toFixed(1) + ' 分</div>' +
+        '<div class="m">' + x.right + '/' + x.num + ' 题</div></div>';
     });
+    html += '</div>';
   }
 
   if (rdDone.length || lsDone.length) {
@@ -615,50 +610,118 @@ function esc(s){
 }
 
 // ---------- 听力 ----------
-const LIS_ORDER = ["2025.12-1","2025.12-2","2025.06-1","2025.06-2","2024.12-1","2024.12-2","2024.06-1","2024.06-2"];
-let lisCur = LIS_ORDER[0];
+// 听力与阅读共用一套卷：跟随顶栏下拉的 cur，不再单独选套
+const LIS_ORDER = PAPERS.slice();
+
+// 听力分值口径：A/B 每题 7.1 分，C（讲座）每题 14.2 分
+// A 8×7.1=56.8　B 7×7.1=49.7　C 10×14.2=142.0　合计 248.5
+const LIS_FULL = 248.5, LIS_N = 25;
+const LIS_SEC = [
+  { k: "a", badge: "A", name: "Section A 长对话",    from: 1,  to: 8,  n: 8,  pt: 7.1  },
+  { k: "b", badge: "B", name: "Section B 听力篇章",  from: 9,  to: 15, n: 7,  pt: 7.1  },
+  { k: "c", badge: "C", name: "Section C 讲座/讲话", from: 16, to: 25, n: 10, pt: 14.2 }
+];
+function secMax(g){ return g.n * g.pt; }
+
+const LIS_KEY = "cet6-lis-rec-v1";
+let lisRec = {};
+try { lisRec = JSON.parse(localStorage.getItem(LIS_KEY) || "{}") || {}; } catch (e) { lisRec = {}; }
+function lrSave(){ try { localStorage.setItem(LIS_KEY, JSON.stringify(lisRec)); } catch (e) {} }
+function lrToday(){
+  const d = new Date();
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+function lrVal(pid, k){
+  const r = lisRec[pid];
+  return r && typeof r[k] === "number" ? r[k] : null;
+}
+function lrSet(pid, k, v){
+  if (!lisRec[pid]) lisRec[pid] = {};
+  if (v === null) delete lisRec[pid][k]; else lisRec[pid][k] = v;
+  if (Object.keys(lisRec[pid]).length) lisRec[pid].at = lrToday(); else delete lisRec[pid];
+  lrSave();
+}
+function lrSum(pid){
+  let right = 0, num = 0, filled = 0, pt = 0, maxpt = 0;
+  LIS_SEC.forEach(g => {
+    const v = lrVal(pid, g.k);
+    if (v !== null) { right += v; num += g.n; filled++; pt += v * g.pt; maxpt += g.n * g.pt; }
+  });
+  return { right: right, num: num, filled: filled, pt: pt, maxpt: maxpt };
+}
+function pct1(a, b){ return b ? (Math.round(a * 1000 / b) / 10) + "%" : "—"; }
 
 function renderListen(){
   const host = document.getElementById("listen");
-  const keys = LIS_ORDER;
-  const st = lisStat(lisCur);
+  const s = lrSum(cur);
   let html = '<div class="wbar" style="justify-content:center;margin-bottom:14px">' +
-    '<select id="lisSel" style="font-size:14px;padding:7px 12px">' +
-      keys.map(k => '<option value="' + k + '"' + (k === lisCur ? " selected" : "") + '>' + k + '</option>').join("") +
-    '</select>' +
-    '<button class="btn btn-ghost" id="lisBulk">批量粘答案</button>' +
+    '<span style="font-size:14px;color:#33414f">当前套次：' +
+      '<b style="color:#2e5c9a;font-family:Consolas,monospace">' + cur + '</b>' +
+      '<span style="font-size:12px;color:#9aa8b8">　与阅读同一套，顶部下拉切换</span></span>' +
+    '<button class="btn btn-ghost" id="lisClear">清空本套</button>' +
   '</div>';
-  html += renderLisJudge(lisCur);
-  host.innerHTML = html;
-  document.getElementById("lisSel").onchange = (e) => { lisCur = e.target.value; renderListen(); };
-  const lb = document.getElementById("lisBulk");
-  if (lb) lb.onclick = () => openBulk(lisCur, true);
 
-  const jw = host.querySelector(".card");
-  if (!jw) return;
-  jw.querySelectorAll("button[data-pick]").forEach(b => {
-    b.onclick = () => {
-      const no = b.dataset.pick, L = b.dataset.l;
-      if (!lisMine[lisCur]) lisMine[lisCur] = {};
-      lisMine[lisCur][no] = (lisMine[lisCur][no] === L) ? "" : L;
-      if (!lisMine[lisCur][no]) delete lisMine[lisCur][no];
-      lsaveMine();
-      renderListen();
-      renderTop();
-    };
+  html += '<div class="card"><h3>听力分段统计　' + cur + '</h3>' +
+    '<div class="flex" style="margin-bottom:14px">' +
+      '<div><div class="big">' + s.right + '<span style="font-size:13px;color:#8695a6">/' + (s.num || LIS_N) + '</span></div><div class="muted">答对题数</div></div>' +
+      '<div><div class="big">' + (s.num ? pct1(s.right, s.num) : "—") + '</div><div class="muted">正确率</div></div>' +
+      '<div><div class="big" style="color:#2e5c9a">' + (s.num ? s.pt.toFixed(1) : "—") + '</div><div class="muted">听力得分 / 248.5</div></div>' +
+      '<div><div class="big" style="font-size:15px;color:#8695a6">' + s.filled + '/3</div><div class="muted">已填分段</div></div>' +
+    '</div>';
+
+  LIS_SEC.forEach(g => {
+    const v = lrVal(cur, g.k);
+    html += '<div class="q" style="margin-bottom:10px">' +
+      '<div class="qhead"><div class="no">' + g.badge + '</div><div class="stem">' + g.name +
+        ' <span style="color:#8695a6;font-size:12px">第 ' + g.from + '–' + g.to + ' 题 · ' + g.n + ' 题 × ' + g.pt.toFixed(1) + ' 分 = 满分 ' + secMax(g).toFixed(1) + '</span></div></div>' +
+      '<div class="opts" style="margin-top:8px;padding-left:36px">' +
+        Array.from({ length: g.n + 1 }, (_, i) =>
+          '<button class="opt' + (v === i ? " sel" : "") + '" style="min-width:30px" data-ls="' + g.k + '" data-v="' + i + '">' + i + '</button>').join("") +
+      '</div>' +
+      '<div style="margin-left:36px;margin-top:8px;font-size:12px;color:#5d6b7a">' +
+        (v === null
+          ? '点数字：这一段答对了几题'
+          : '答对 <b>' + v + '/' + g.n + '</b>　正确率 <b>' + Math.round(v * 100 / g.n) + '%</b>　得分 <b style="color:#2e5c9a">' + (v * g.pt).toFixed(1) + '</b> / ' + secMax(g).toFixed(1)) +
+      '</div></div>';
   });
-  jw.querySelectorAll("[data-setans]").forEach(el => {
-    el.onclick = () => {
-      const no = el.dataset.setans;
-      const cur = lisAnsOf(lisCur, no);
-      const seq = ["A", "B", "C", "D", ""];
-      const next = seq[(seq.indexOf(cur) + 1) % seq.length];
-      if (!lisAns[lisCur]) lisAns[lisCur] = {};
-      lisAns[lisCur][no] = next;
-      if (!next) delete lisAns[lisCur][no];
-      lsaveAns();
-      renderListen();
-    };
+  html += '<div class="muted" style="margin-top:6px">按真题对答案自己数，只填「对了几题」，不用录每题选项。A / B 每题 7.1 分，C 讲座每题 14.2 分。</div></div>';
+
+  const recd = LIS_ORDER.filter(k => lrSum(k).filled > 0);
+  let ar = 0, an = 0, apt = 0;
+  recd.forEach(k => { const x = lrSum(k); ar += x.right; an += x.num; apt += x.pt; });
+  html += '<div class="card"><h3>汇总　已记录 ' + recd.length + ' / ' + LIS_ORDER.length + ' 套</h3>';
+  if (!recd.length) {
+    html += '<div class="muted">还没有记录。做完一套听力，在上面 A / B / C 三段各点一下答对几题即可。</div>';
+  } else {
+    html += '<div class="flex" style="margin-bottom:12px">' +
+      '<div><div class="big">' + pct1(ar, an) + '</div><div class="muted">累计正确率（题数）</div></div>' +
+      '<div><div class="big" style="color:#2e5c9a">' + (apt / recd.length).toFixed(1) + '</div><div class="muted">平均得分 / 248.5</div></div>' +
+      '<div><div class="big" style="font-size:15px;color:#8695a6">' + Math.round(apt / recd.length * 710 / LIS_FULL) + '</div><div class="muted">若全卷同水平（710 分制）</div></div>' +
+      '</div>';
+    html += '<table><tr><th>套次</th><th>A</th><th>B</th><th>C</th><th>对/总</th><th>正确率</th><th>得分</th></tr>';
+    LIS_ORDER.forEach(k => {
+      const x = lrSum(k);
+      if (!x.filled) return;
+      const cells = LIS_SEC.map(g => {
+        const v = lrVal(k, g.k);
+        return '<td>' + (v === null ? "—" : v + "/" + g.n) + '</td>';
+      }).join("");
+      html += '<tr><td class="k">' + k + '</td>' + cells +
+        '<td>' + x.right + '/' + x.num + '</td><td>' + pct1(x.right, x.num) + '</td>' +
+        '<td><b style="color:#2e5c9a">' + x.pt.toFixed(1) + '</b></td></tr>';
+    });
+    html += '</table>';
+    html += '<div class="muted" style="margin-top:10px">分段满分：A 8×7.1 = 56.8　B 7×7.1 = 49.7　C 10×14.2 = 142.0　合计 248.5 分。</div>';
+  }
+  html += '</div>';
+
+  host.innerHTML = html;
+  document.getElementById("lisClear").onclick = () => {
+    if (!confirm("清空 " + cur + " 的听力记录？")) return;
+    delete lisRec[cur]; lrSave(); renderListen(); renderTop();
+  };
+  host.querySelectorAll("button[data-ls]").forEach(b => {
+    b.onclick = () => { lrSet(cur, b.dataset.ls, parseInt(b.dataset.v, 10)); renderListen(); renderTop(); };
   });
 }
 // ---------- 听力判分 ----------
@@ -692,62 +755,11 @@ function allLisWrong(includeMastered){
   return out;
 }
 
-function lisMax(no){ return no <= 15 ? 7.1 : 14.2; }   // 1-8 长对话 / 9-15 篇章 / 16-25 讲座
 function lisAnsOf(pid, no){
   const o = lisAns[pid] && lisAns[pid][no];
   if (o) return o;
   const b = LIS_ANS[pid] && LIS_ANS[pid][no];
   return b || "";
-}
-function lisStat(pid){
-  const mine = lisMine[pid] || {};
-  let right = 0, has = 0, pt = 0, maxpt = 0;
-  for (let n = 1; n <= 25; n++) {
-    const ans = lisAnsOf(pid, n);
-    const my = mine[n] || "";
-    if (ans) { has++; maxpt += lisMax(n); if (my === ans) { right++; pt += lisMax(n); } }
-  }
-  return { right, has, pt, maxpt, answered: Object.keys(mine).length };
-}
-
-function renderLisJudge(pid){
-  const st = lisStat(pid);
-  const mine = lisMine[pid] || {};
-  const groups = [
-    ["Section A 长对话", 1, 8],
-    ["Section B 听力篇章", 9, 15],
-    ["Section C 讲座", 16, 25],
-  ];
-  let html = '<div class="card"><h3>听力判分　' + pid + '</h3>' +
-    '<div class="flex" style="margin-bottom:12px">' +
-      '<div><div class="big">' + st.right + '</div><div class="muted">答对</div></div>' +
-      '<div><div class="big">' + st.pt.toFixed(1) + '</div><div class="muted">得分</div></div>' +
-      '<div><div class="big">' + st.answered + '/25</div><div class="muted">已作答</div></div>' +
-      '<div><div class="big" style="font-size:14px;color:#8695a6">' + st.has + '/25</div><div class="muted">标准答案已录</div></div>' +
-    '</div>';
-  if (st.has < 25) {
-    html += '<div class="muted" style="margin-bottom:10px;color:#b06d00">标「?」的是标准答案未录入的题，点题号可以补录。</div>';
-  }
-  groups.forEach(([name, a, b]) => {
-    html += '<div class="grp" style="margin-bottom:14px"><h2>' + name +
-      ' <span>' + a + '–' + b + '　每题 ' + lisMax(a).toFixed(1) + ' 分</span></h2>' +
-      '<div class="wgrid">';
-    for (let n = a; n <= b; n++) {
-      const ans = lisAnsOf(pid, n);
-      const my = mine[n] || "";
-      const cls = my ? (ans ? (my === ans ? "q hit" : "q miss") : "q") : "q";
-      html += '<div class="q ' + (my && ans ? (my === ans ? "hit" : "miss") : "") + '" style="min-width:132px;margin:0">' +
-        '<div class="qhead" style="gap:6px"><div class="no" style="min-width:20px;cursor:pointer" data-setans="' + n + '" title="点击补录标准答案">' + n +
-        (ans ? '' : '<span style="color:#c0392b">?</span>') + '</div>' +
-        '<div style="flex:1"><div class="opts" style="padding-left:0;margin-top:0">' +
-        ["A","B","C","D"].map(L => '<button class="opt" style="min-width:26px;height:24px;font-size:12px' +
-          (my === L ? (ans ? (my === ans ? " right" : " wrong") : " sel") : "") + '" data-pick="' + n + '" data-l="' + L + '">' + L + '</button>').join("") +
-        '</div></div></div></div>';
-    }
-    html += '</div></div>';
-  });
-  html += '<div class="muted" style="margin-top:8px">听力满分 248.5　｜　答对时自动算分，只统计已录标准答案的题</div></div>';
-  return html;
 }
 
 // ---------- 词汇池 ----------
@@ -1171,7 +1183,7 @@ function packAll(){
     while (a.length && !a[a.length - 1]) a.pop();
     if (a.length) w[k] = a;
   }
-  return JSON.stringify({ v: 3, j: store, w: w, lm: lisMine, la: lisAns, lx: lisMeta, d: daily });
+  return JSON.stringify({ v: 4, j: store, w: w, lm: lisMine, la: lisAns, lx: lisMeta, lr: lisRec, d: daily });
 }
 
 function unpackAll(o){
@@ -1194,8 +1206,9 @@ function unpackAll(o){
   if (o.lm) { for (const k in o.lm) { lisMine[k] = o.lm[k]; n++; } }
   if (o.la) { for (const k in o.la) { lisAns[k] = o.la[k]; n++; } }
   if (o.lx) { for (const k in o.lx) { lisMeta[k] = o.lx[k]; n++; } }
+  if (o.lr) { for (const k in o.lr) { lisRec[k] = o.lr[k]; n++; } }
   if (o.d) { daily = Object.assign(daily, o.d); }
-  save(); wsave(); lsaveMine(); lsaveAns(); lsaveMeta(); dsave();
+  save(); wsave(); lsaveMine(); lsaveAns(); lsaveMeta(); lrSave(); dsave();
   return n;
 }
 
@@ -1395,24 +1408,24 @@ function renderStats(){
   const host = document.getElementById("stats");
   let total = 0, hit = 0, done = 0, submitted = 0;
   const byType = { "长篇匹配": [0,0], "仔细阅读": [0,0] };
-  const lisByType = { "长对话 1-8": [0,0], "听力篇章 9-15": [0,0], "讲座 16-25": [0,0] };
-  let lisHit = 0, lisHas = 0, lisPt = 0, lisMaxPt = 0;
+  const lisByType = { a: [0,0,0], b: [0,0,0], c: [0,0,0] };
+  let lisRight = 0, lisNum = 0, lisRecn = 0, lisPtSum = 0;
   const tagCount = {};
   const rows = [];
 
-  // 听力统计
+  // 听力统计（按 A/B/C 分段对题数）
   LIS_ORDER.forEach(pid => {
-    const mine = lisMine[pid] || {};
-    for (let n = 1; n <= 25; n++) {
-      const ans = lisAnsOf(pid, n);
-      if (!ans) continue;
-      lisHas++;
-      const key = n <= 8 ? "长对话 1-8" : (n <= 15 ? "听力篇章 9-15" : "讲座 16-25");
-      lisByType[key][0]++;
-      lisMaxPt += lisMax(n);
-      const my = mine[n] || "";
-      if (my === ans) { lisHit++; lisPt += lisMax(n); lisByType[key][1]++; }
-    }
+    const x = lrSum(pid);
+    if (!x.filled) return;
+    lisRecn++;
+    lisRight += x.right; lisNum += x.num; lisPtSum += x.pt;
+    LIS_SEC.forEach(g => {
+      const v = lrVal(pid, g.k);
+      if (v === null) return;
+      lisByType[g.k][0] += g.n;
+      lisByType[g.k][1] += v;
+      lisByType[g.k][2] += v * g.pt;
+    });
   });
 
   PAPERS.forEach(pid => {
@@ -1456,18 +1469,19 @@ function renderStats(){
   });
   html += '</div>';
 
-  html += '<div class="card"><h3>听力 · 分题型</h3>';
+  html += '<div class="card"><h3>听力 · A/B/C 分段</h3>';
   html += '<div class="flex" style="margin-bottom:12px">' +
-    '<div><div class="big" style="color:#2e5c9a">' + (lisMaxPt ? lisPt.toFixed(1) : "—") + '</div><div class="muted">听力得分（满分 248.5）</div></div>' +
-    '<div><div class="big">' + lisHit + ' / ' + lisHas + '</div><div class="muted">答对 / 已录答案题数</div></div>' +
+    '<div><div class="big" style="color:#2e5c9a">' + (lisRecn ? (lisPtSum / lisRecn).toFixed(1) : "—") + '</div><div class="muted">平均每套得分 / 248.5</div></div>' +
+    '<div><div class="big">' + (lisNum ? pct1(lisRight, lisNum) : "—") + '</div><div class="muted">正确率（累计 ' + lisRight + '/' + lisNum + ' 题）</div></div>' +
+    '<div><div class="big" style="font-size:15px;color:#8695a6">' + lisRecn + '/' + LIS_ORDER.length + '</div><div class="muted">已记录套数</div></div>' +
     '</div>';
-  Object.keys(lisByType).forEach(t => {
-    const [d2, h2] = lisByType[t];
+  LIS_SEC.forEach(g => {
+    const [d2, h2, pt2] = lisByType[g.k];
     const pct = d2 ? Math.round(h2 * 100 / d2) : 0;
-    html += '<div class="row"><div class="top"><span>' + t + '</span><span>' + h2 + '/' + d2 + '　' + (d2 ? pct + "%" : "—") + '</span></div>' +
+    html += '<div class="row"><div class="top"><span>' + g.name + '（' + g.n + ' 题 × ' + g.pt.toFixed(1) + ' 分）</span><span>' + h2 + '/' + d2 + '　' + (d2 ? pct + "%" : "—") + '　' + pt2.toFixed(1) + ' 分</span></div>' +
             '<div class="bar"><i style="width:' + pct + '%"></i></div></div>';
   });
-  html += '<div class="muted" style="margin-top:8px">长对话/篇章每题 7.1 分，讲座每题 14.2 分。标准答案未录的题不计入。</div></div>';
+  html += '<div class="muted" style="margin-top:8px">A/B 每题 7.1 分，C 每题 14.2 分（分段满分 56.8 / 49.7 / 142.0）。数据来自「听力」页填的分段对题数。</div></div>';
 
   const maxTag = Math.max(1, ...Object.values(tagCount));
   html += '<div class="card"><h3>错因分布</h3>';
@@ -1591,14 +1605,27 @@ function renderTop(){
   sel.innerHTML = "";
   PAPERS.forEach(pid => {
     const st = statOf(pid);
+    const ls = lrSum(pid);
+    let tag = "";
+    if (st.submitted) tag += "　阅" + st.hit + "/20";
+    else if (st.done) tag += "　阅…";
+    if (ls.filled) tag += "　听" + ls.right + "/" + ls.num;
     const o = document.createElement("option");
     o.value = pid;
-    o.textContent = pid + (st.submitted ? "　" + st.hit + "/20" : st.done ? "　…" : "");
+    o.textContent = pid + tag;
     if (pid === keep) o.selected = true;
     sel.appendChild(o);
   });
-  const st = statOf(cur);
-  document.getElementById("done").textContent = st.submitted ? st.hit : st.done;
+  const sb = document.getElementById("statbox");
+  if (curTab === "listen") {
+    const ls = lrSum(cur);
+    sb.innerHTML = ls.filled
+      ? '听力 <b>' + ls.right + '</b>/' + ls.num + '　' + ls.pt.toFixed(1) + ' 分'
+      : '听力 <b>未记录</b>';
+  } else {
+    const st = statOf(cur);
+    sb.innerHTML = '已答 <b>' + (st.submitted ? st.hit : st.done) + '</b>/20';
+  }
   const wn = document.getElementById("wrongN");
   const totalWrong = allWrong().length;
   wn.textContent = totalWrong;
@@ -1636,9 +1663,9 @@ document.querySelectorAll(".tab").forEach(b => {
   b.onclick = () => switchTab(b.dataset.tab);
 });
 document.getElementById("paper").onchange = e => {
-  cur = e.target.value;
-  if (curTab === "do") render();
-  else { switchTab("do"); }
+  cur = e.target.value;   // 阅读和听力共用这一套，留在当前标签页刷新
+  render(false);
+  window.scrollTo(0, 0);
 };
 
 migrateReview();
